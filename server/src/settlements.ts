@@ -13,6 +13,9 @@ export const SETTLEMENT_LOOKBACK_MS = 48 * 60 * 60 * 1000;
 
 const MAX_HOURLY_RATE_CENTS = 999_999;
 
+/** Una hora de refrigerio por fecha de Perú con minutos computables. */
+export const DAILY_BREAK_MINUTES = 60;
+
 export type WeekBounds = {
   weekStart: Date;
   weekEnd: Date;
@@ -41,6 +44,7 @@ export type SettlementView = {
   weekStart: string;
   weekEnd: string;
   totalMinutes: number;
+  breakMinutes: number;
   hourlyRate: number | null;
   amount: number | null;
   currency: "PEN";
@@ -76,6 +80,7 @@ type Classified = {
   included: SettlementShift[];
   excluded: SettlementExclusion[];
   totalMinutes: number;
+  breakMinutes: number;
 };
 
 export function settlementDocumentId(employeeId: string, weekStartKey: string): string {
@@ -144,9 +149,12 @@ function boundsFromMonday(weekStart: Date): WeekBounds {
 }
 
 /**
- * Cada minuto completo se asigna a la semana en la que empieza.
+ * Cada minuto completo se asigna a la semana, y a la fecha de Perú, en la que empieza.
  * La duración total usa el mismo redondeo hacia abajo que el cierre de jornada,
  * y no se suma además workedMinutes.
+ *
+ * Una jornada que cruza la medianoche reparte sus minutos entre las dos fechas.
+ * El refrigerio se descuenta después, una sola vez por cada fecha que quedó con minutos.
  */
 export function minutesStartingInWeek(checkIn: Date, checkOut: Date, weekStart: Date, weekEnd: Date): number | null {
   const startMs = checkIn.getTime();
@@ -167,6 +175,51 @@ export function minutesStartingInWeek(checkIn: Date, checkOut: Date, weekStart: 
   if (first < 0) first = 0;
   if (last < first) return 0;
   return last - first;
+}
+
+function minuteWindow(checkIn: Date, checkOut: Date, weekStart: Date, weekEnd: Date): { startMs: number; first: number; last: number } | null {
+  const counted = minutesStartingInWeek(checkIn, checkOut, weekStart, weekEnd);
+  if (counted == null || counted <= 0) return null;
+  const startMs = checkIn.getTime();
+  const totalMinutes = Math.floor((checkOut.getTime() - startMs) / 60_000);
+  let first = 0;
+  if (startMs < weekStart.getTime()) first = Math.ceil((weekStart.getTime() - startMs) / 60_000);
+  let last = totalMinutes;
+  if (startMs + totalMinutes * 60_000 > weekEnd.getTime()) {
+    last = Math.min(totalMinutes, Math.ceil((weekEnd.getTime() - startMs) / 60_000));
+  }
+  if (first < 0) first = 0;
+  if (last < first) return null;
+  return { startMs, first, last };
+}
+
+/** Minutos de la jornada que caen dentro de la semana, agrupados por fecha de Perú. */
+export function minutesByLimaDate(checkIn: Date, checkOut: Date, weekStart: Date, weekEnd: Date): Map<string, number> {
+  const window = minuteWindow(checkIn, checkOut, weekStart, weekEnd);
+  const counts = new Map<string, number>();
+  if (!window) return counts;
+  for (let index = window.first; index < window.last; index += 1) {
+    const key = formatLimaDate(new Date(window.startMs + index * 60_000));
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Resta como máximo 60 minutos por fecha. Varias jornadas del mismo día
+ * ya vienen sumadas en ese total. Un día sin minutos no descuenta, y el
+ * resultado de cada fecha no baja de cero.
+ */
+export function payableMinutesAfterDailyBreak(dayMinutes: Iterable<number>): { totalMinutes: number; breakMinutes: number } {
+  let totalMinutes = 0;
+  let breakMinutes = 0;
+  for (const minutes of dayMinutes) {
+    if (!Number.isInteger(minutes) || minutes <= 0) continue;
+    const deduction = Math.min(DAILY_BREAK_MINUTES, minutes);
+    breakMinutes += deduction;
+    totalMinutes += minutes - deduction;
+  }
+  return { totalMinutes, breakMinutes };
 }
 
 export function amountCents(totalMinutes: number, hourlyRate: number): number {
@@ -271,8 +324,14 @@ export function classifyShifts(attendances: AttendanceDoc[], weekStart: Date, we
     });
   }
 
-  const totalMinutes = included.reduce((sum, shift) => sum + shift.minutes, 0);
-  return { included, excluded, totalMinutes };
+  const dayMinutes = new Map<string, number>();
+  for (const shift of included) {
+    for (const [day, count] of minutesByLimaDate(new Date(shift.checkInAt), new Date(shift.checkOutAt), weekStart, weekEnd)) {
+      dayMinutes.set(day, (dayMinutes.get(day) ?? 0) + count);
+    }
+  }
+  const payable = payableMinutesAfterDailyBreak(dayMinutes.values());
+  return { included, excluded, totalMinutes: payable.totalMinutes, breakMinutes: payable.breakMinutes };
 }
 
 function viewFromCalculation(
@@ -289,6 +348,7 @@ function viewFromCalculation(
     weekStart: week.weekStartKey,
     weekEnd: week.weekEndKey,
     totalMinutes: classified.totalMinutes,
+    breakMinutes: classified.breakMinutes,
     hourlyRate,
     amount: hourlyRate == null ? null : amountFromMinutes(classified.totalMinutes, hourlyRate),
     currency: "PEN",
@@ -311,6 +371,7 @@ export function settlementFromPayment(payment: {
   yapePhone: string | null;
   shifts: SettlementShift[];
 }): SettlementView {
+  const grossMinutes = payment.shifts.reduce((sum, shift) => sum + shift.minutes, 0);
   return {
     employeeId: payment.employeeId,
     employeeCode: payment.employeeCode,
@@ -318,6 +379,7 @@ export function settlementFromPayment(payment: {
     weekStart: payment.weekStart,
     weekEnd: payment.weekEnd,
     totalMinutes: payment.totalMinutes,
+    breakMinutes: Math.max(0, grossMinutes - payment.totalMinutes),
     hourlyRate: payment.hourlyRate,
     amount: payment.amount,
     currency: "PEN",

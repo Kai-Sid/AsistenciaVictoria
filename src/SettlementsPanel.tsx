@@ -12,6 +12,7 @@ type Settlement = {
   weekStart: string;
   weekEnd: string;
   totalMinutes: number;
+  breakMinutes: number;
   hourlyRate: number | null;
   amount: number | null;
   currency: "PEN";
@@ -152,6 +153,15 @@ function formatWorked(minutes: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+function grossMinutes(row: Pick<Settlement, "shifts">) {
+  return row.shifts.reduce((sum, shift) => sum + (Number.isFinite(shift.minutes) ? shift.minutes : 0), 0);
+}
+
+function shownBreak(row: Pick<Settlement, "shifts" | "totalMinutes" | "breakMinutes">) {
+  if (Number.isInteger(row.breakMinutes) && row.breakMinutes >= 0) return row.breakMinutes;
+  return Math.max(0, grossMinutes(row) - row.totalMinutes);
+}
+
 function formatMoney(value: number | null) {
   if (value == null) return "—";
   return new Intl.NumberFormat("es-PE", { style: "currency", currency: "PEN" }).format(value);
@@ -167,13 +177,24 @@ function readSettlement(value: unknown): Settlement | null {
   const record = value as Record<string, unknown>;
   if (typeof record.employeeId !== "string" || typeof record.employeeName !== "string") return null;
   const status = record.status === "confirmed" || record.status === "pending" || record.status === "missing-rate" ? record.status : "pending";
+  const totalMinutes = typeof record.totalMinutes === "number" ? record.totalMinutes : 0;
+  const shifts = Array.isArray(record.shifts) ? record.shifts.flatMap((shift) => {
+    if (!shift || typeof shift !== "object") return [];
+    const item = shift as Shift;
+    if (typeof item.attendanceId !== "string" || typeof item.minutes !== "number") return [];
+    return [item];
+  }) : [];
+  const gross = shifts.reduce((sum, shift) => sum + shift.minutes, 0);
   return {
     employeeId: record.employeeId,
     employeeCode: typeof record.employeeCode === "string" ? record.employeeCode : "",
     employeeName: record.employeeName,
     weekStart: typeof record.weekStart === "string" ? record.weekStart : "",
     weekEnd: typeof record.weekEnd === "string" ? record.weekEnd : "",
-    totalMinutes: typeof record.totalMinutes === "number" ? record.totalMinutes : 0,
+    totalMinutes,
+    breakMinutes: typeof record.breakMinutes === "number" && record.breakMinutes >= 0
+      ? record.breakMinutes
+      : Math.max(0, gross - totalMinutes),
     hourlyRate: typeof record.hourlyRate === "number" ? record.hourlyRate : null,
     amount: typeof record.amount === "number" ? record.amount : null,
     currency: "PEN",
@@ -182,12 +203,7 @@ function readSettlement(value: unknown): Settlement | null {
     yapePhone: typeof record.yapePhone === "string" ? record.yapePhone : null,
     yapeQrRegistered: record.yapeQrRegistered === true,
     transfer: readTransfer(record.transfer),
-    shifts: Array.isArray(record.shifts) ? record.shifts.flatMap((shift) => {
-      if (!shift || typeof shift !== "object") return [];
-      const item = shift as Shift;
-      if (typeof item.attendanceId !== "string" || typeof item.minutes !== "number") return [];
-      return [item];
-    }) : [],
+    shifts,
     excluded: Array.isArray(record.excluded) ? record.excluded.flatMap((item) => {
       if (!item || typeof item !== "object") return [];
       const exclusion = item as Exclusion;
@@ -490,7 +506,7 @@ export default function SettlementsPanel() {
                   <th scope="col">Trabajador</th>
                   <th scope="col">Código</th>
                   <th scope="col">Semana</th>
-                  <th scope="col">Horas</th>
+                  <th scope="col">Horas a pagar</th>
                   <th scope="col">Tarifa</th>
                   <th scope="col">Importe</th>
                   <th scope="col">Estado</th>
@@ -542,7 +558,9 @@ export default function SettlementsPanel() {
             <h2 id="settlement-detail-title">{detail.employeeName}</h2>
             <p>{detail.employeeCode} · {formatDay(detail.weekStart)} – {formatDay(detail.weekEnd)}</p>
             <div className="settlement-facts">
-              <div><span>Horas</span><strong>{formatWorked(detail.totalMinutes)}</strong></div>
+              <div><span>Horas registradas</span><strong>{formatWorked(grossMinutes(detail))}</strong></div>
+              <div><span>Refrigerio</span><strong>{formatWorked(shownBreak(detail))}</strong></div>
+              <div><span>Horas a pagar</span><strong>{formatWorked(detail.totalMinutes)}</strong></div>
               <div><span>Tarifa aplicada</span><strong>{detail.hourlyRate == null ? "Sin tarifa" : `${formatMoney(detail.hourlyRate)} / hora`}</strong></div>
               <div><span>Importe</span><strong>{formatMoney(detail.amount)}</strong></div>
               <div><span>Liquidación calculada</span><strong>{STATUS_LABEL[detail.status]}</strong></div>
@@ -552,6 +570,7 @@ export default function SettlementsPanel() {
               {detail.paymentStatus && <div><span>Proveedor</span><strong>{PAYMENT_LABEL[detail.paymentStatus]}</strong></div>}
               <div><span>Moneda</span><strong>PEN</strong></div>
             </div>
+            {detail.status !== "confirmed" && <p>Se descuenta una hora de refrigerio por cada día con tiempo trabajado. Varias jornadas del mismo día descuentan una sola hora.</p>}
             {detail.status === "missing-rate" && <p>Configura la tarifa en Personal antes de confirmar. No se usa una tarifa supuesta.</p>}
             {detail.status === "confirmed" && <p>Esta liquidación conserva la tarifa y el importe del momento en que se confirmó.</p>}
             {canOfferYapePayment(detail) && (

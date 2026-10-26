@@ -8,6 +8,7 @@ import {
   amountCents,
   amountFromMinutes,
   classifyShifts,
+  minutesByLimaDate,
   minutesStartingInWeek,
   previewWeek,
   SETTLEMENT_LOOKBACK_MS,
@@ -58,53 +59,111 @@ function preview(attendances: AttendanceDoc[], employee: EmployeePay = ana, boun
   return previewWeek({ employees: [employee], attendances, confirmed: [], week: bounds });
 }
 
-test("una jornada cerrada de una hora suma 60 minutos", () => {
+test("un día de media hora descuenta solo esos minutos y no queda negativo", () => {
+  const [row] = preview([shift({ checkOutAt: lima(2026, 10, 13, 8, 30) })]);
+  assert.equal(row.shifts[0].minutes, 30);
+  assert.equal(row.breakMinutes, 30);
+  assert.equal(row.totalMinutes, 0);
+  assert.equal(row.amount, 0);
+});
+
+test("una jornada de una hora descuenta el refrigerio y no queda negativa", () => {
   const [row] = preview([shift()]);
-  assert.equal(row.totalMinutes, 60);
-  assert.equal(row.shifts.length, 1);
-  assert.equal(row.amount, 10);
   assert.equal(row.shifts[0].minutes, 60);
+  assert.equal(row.breakMinutes, 60);
+  assert.equal(row.totalMinutes, 0);
+  assert.equal(row.amount, 0);
 });
 
-test("una jornada cerrada de ocho horas suma 480 minutos", () => {
+test("ocho horas en un día descuentan una hora de refrigerio", () => {
   const [row] = preview([shift({ checkOutAt: lima(2026, 10, 13, 16) })]);
-  assert.equal(row.totalMinutes, 480);
-  assert.equal(row.amount, 80);
+  assert.equal(row.shifts[0].minutes, 480);
+  assert.equal(row.breakMinutes, 60);
+  assert.equal(row.totalMinutes, 420);
+  assert.equal(row.amount, 70);
 });
 
-test("una jornada que cruza la medianoche conserva su duración", () => {
+test("dos jornadas el mismo día descuentan una sola hora", () => {
+  const morning = shift({ id: "manana", checkInAt: lima(2026, 10, 13, 8), checkOutAt: lima(2026, 10, 13, 12) });
+  const afternoon = shift({ id: "tarde", checkInAt: lima(2026, 10, 13, 14), checkOutAt: lima(2026, 10, 13, 18) });
+  const [row] = preview([morning, afternoon]);
+  assert.equal(row.shifts.reduce((sum, item) => sum + item.minutes, 0), 480);
+  assert.equal(row.breakMinutes, 60);
+  assert.equal(row.totalMinutes, 420);
+  assert.equal(row.amount, 70);
+});
+
+test("tres días distintos descuentan tres horas", () => {
+  const days = [12, 13, 14].map((day) => shift({
+    id: `dia-${day}`,
+    checkInAt: lima(2026, 10, day, 8),
+    checkOutAt: lima(2026, 10, day, 14),
+  }));
+  const [row] = preview(days);
+  assert.equal(row.shifts.reduce((sum, item) => sum + item.minutes, 0), 1080);
+  assert.equal(row.breakMinutes, 180);
+  assert.equal(row.totalMinutes, 900);
+  assert.equal(row.amount, 150);
+});
+
+test("varias jornadas el mismo día no multiplican el refrigerio", () => {
+  const shifts = [8, 11, 15].map((hour, index) => shift({
+    id: `turno-${index}`,
+    checkInAt: lima(2026, 10, 13, hour),
+    checkOutAt: lima(2026, 10, 13, hour + 2),
+  }));
+  const [row] = preview(shifts);
+  assert.equal(row.shifts.length, 3);
+  assert.equal(row.shifts.reduce((sum, item) => sum + item.minutes, 0), 360);
+  assert.equal(row.breakMinutes, 60);
+  assert.equal(row.totalMinutes, 300);
+});
+
+test("una jornada que cruza la medianoche reparte los minutos por fecha y descuenta cada una", () => {
   const checkInAt = lima(2026, 10, 13, 23);
   const checkOutAt = lima(2026, 10, 14, 1);
   assert.equal(minutesStartingInWeek(checkInAt, checkOutAt, week.weekStart, week.weekEnd), 120);
+  const byDate = minutesByLimaDate(checkInAt, checkOutAt, week.weekStart, week.weekEnd);
+  assert.equal(byDate.get("2026-10-13"), 60);
+  assert.equal(byDate.get("2026-10-14"), 60);
   const [row] = preview([shift({ checkInAt, checkOutAt })]);
-  assert.equal(row.totalMinutes, 120);
-  assert.equal(row.amount, 20);
+  assert.equal(row.shifts[0].minutes, 120);
+  assert.equal(row.breakMinutes, 120);
+  assert.equal(row.totalMinutes, 0);
+  assert.equal(row.amount, 0);
 });
 
-test("una jornada que cruza el lunes se reparte entre las dos semanas", () => {
+test("una jornada que cruza el lunes reparte los minutos y el refrigerio entre las dos semanas", () => {
   const checkInAt = lima(2026, 10, 18, 22);
   const checkOutAt = lima(2026, 10, 19, 2);
   const next = weekBoundsFromKey("2026-10-19");
   assert.ok(next);
   assert.equal(minutesStartingInWeek(checkInAt, checkOutAt, week.weekStart, week.weekEnd), 120);
   assert.equal(minutesStartingInWeek(checkInAt, checkOutAt, next.weekStart, next.weekEnd), 120);
+  assert.equal(minutesByLimaDate(checkInAt, checkOutAt, week.weekStart, week.weekEnd).get("2026-10-18"), 120);
+  assert.equal(minutesByLimaDate(checkInAt, checkOutAt, next.weekStart, next.weekEnd).get("2026-10-19"), 120);
   const [currentWeek] = preview([shift({ checkInAt, checkOutAt })]);
   const [followingWeek] = preview([shift({ checkInAt, checkOutAt })], ana, next);
-  assert.equal(currentWeek.totalMinutes, 120);
-  assert.equal(followingWeek.totalMinutes, 120);
-  assert.equal(currentWeek.totalMinutes + followingWeek.totalMinutes, 240);
+  assert.equal(currentWeek.totalMinutes, 60);
+  assert.equal(currentWeek.breakMinutes, 60);
+  assert.equal(followingWeek.totalMinutes, 60);
+  assert.equal(followingWeek.breakMinutes, 60);
+  assert.equal(currentWeek.totalMinutes + followingWeek.totalMinutes, 120);
 });
 
 test("una jornada abierta no se incluye en los minutos por pagar", () => {
   const [row] = preview([shift({ status: "open", checkOutAt: undefined, workedMinutes: 480 })]);
   assert.equal(row.totalMinutes, 0);
+  assert.equal(row.breakMinutes, 0);
   assert.equal(row.amount, 0);
   assert.deepEqual(row.excluded.map((item) => item.reason), ["open"]);
 });
 
 test("una jornada cerrada sí se incluye y no suma workedMinutes encima", () => {
-  const classified = classifyShifts([shift({ workedMinutes: 1 })], week.weekStart, week.weekEnd);
-  assert.equal(classified.totalMinutes, 60);
+  const classified = classifyShifts([shift({ checkOutAt: lima(2026, 10, 13, 16), workedMinutes: 1 })], week.weekStart, week.weekEnd);
+  assert.equal(classified.included[0].minutes, 480);
+  assert.equal(classified.breakMinutes, 60);
+  assert.equal(classified.totalMinutes, 420);
   assert.equal(classified.excluded.length, 0);
 });
 
@@ -114,6 +173,7 @@ test("una jornada con fechas inválidas no inventa horas", () => {
   const rows = preview([inverted, missing]);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].totalMinutes, 0);
+  assert.equal(rows[0].breakMinutes, 0);
   assert.equal(rows[0].amount, 0);
   assert.deepEqual(rows[0].excluded.map((item) => item.reason).sort(), ["invalid", "non-positive"]);
 });
@@ -123,14 +183,17 @@ test("una jornada duplicada se cuenta una sola vez", () => {
   const sameId = shift({ id: "att-1" });
   const sameInterval = shift({ id: "att-2" });
   const [row] = preview([first, sameId, sameInterval]);
-  assert.equal(row.totalMinutes, 60);
   assert.equal(row.shifts.length, 1);
+  assert.equal(row.shifts[0].minutes, 60);
+  assert.equal(row.breakMinutes, 60);
+  assert.equal(row.totalMinutes, 0);
   assert.deepEqual(row.excluded.map((item) => item.reason), ["duplicate", "duplicate"]);
 });
 
 test("un trabajador sin tarifa no recibe un importe inventado", () => {
-  const [row] = preview([shift()], { ...ana, hourlyRate: null, yapePhone: null });
-  assert.equal(row.totalMinutes, 60);
+  const [row] = preview([shift({ checkOutAt: lima(2026, 10, 13, 16) })], { ...ana, hourlyRate: null, yapePhone: null });
+  assert.equal(row.totalMinutes, 420);
+  assert.equal(row.breakMinutes, 60);
   assert.equal(row.hourlyRate, null);
   assert.equal(row.amount, null);
   assert.equal(row.status, "missing-rate");
@@ -138,8 +201,10 @@ test("un trabajador sin tarifa no recibe un importe inventado", () => {
 
 test("una fracción de hora no se redondea antes de calcular el importe", () => {
   const [row] = preview([shift({ checkOutAt: lima(2026, 10, 13, 9, 30) })]);
-  assert.equal(row.totalMinutes, 90);
-  assert.equal(row.amount, 15);
+  assert.equal(row.shifts[0].minutes, 90);
+  assert.equal(row.breakMinutes, 60);
+  assert.equal(row.totalMinutes, 30);
+  assert.equal(row.amount, 5);
   assert.equal(amountFromMinutes(2670, 10), 445);
 });
 
@@ -175,7 +240,9 @@ test("cambiar la tarifa no altera una liquidación confirmada", async () => {
     const previewResponse = await fetch(`${base}/api/admin/settlements?week=2026-10-12`, { headers: adminHeaders() });
     const previewBody = await previewResponse.json();
     assert.equal(previewResponse.status, 200);
-    assert.equal(previewBody.settlements[0].amount, 445);
+    assert.equal(previewBody.settlements[0].amount, 415);
+    assert.equal(previewBody.settlements[0].totalMinutes, 2490);
+    assert.equal(previewBody.settlements[0].breakMinutes, 180);
     assert.equal(db.weeklyPayments.length, 0);
 
     const confirmed = await fetch(`${base}/api/admin/settlements`, {
@@ -186,7 +253,8 @@ test("cambiar la tarifa no altera una liquidación confirmada", async () => {
     const confirmedBody = await confirmed.json();
     assert.equal(confirmed.status, 201);
     assert.equal(confirmedBody.created, true);
-    assert.equal(confirmedBody.settlement.amount, 445);
+    assert.equal(confirmedBody.settlement.amount, 415);
+    assert.equal(confirmedBody.settlement.totalMinutes, 2490);
     assert.equal(confirmedBody.settlement.hourlyRate, 10);
     assert.equal(confirmedBody.settlement.status, "confirmed");
     assert.equal(JSON.stringify(confirmedBody).includes("hash-privado"), false);
@@ -200,7 +268,8 @@ test("cambiar la tarifa no altera una liquidación confirmada", async () => {
     const againBody = await again.json();
     assert.equal(again.status, 200);
     assert.equal(againBody.created, false);
-    assert.equal(againBody.settlement.amount, 445);
+    assert.equal(againBody.settlement.amount, 415);
+    assert.equal(againBody.settlement.totalMinutes, 2490);
     assert.equal(againBody.settlement.hourlyRate, 10);
     assert.equal(db.weeklyPayments.length, 1);
     assert.equal(db.employees[0].hourlyRate, 25);
@@ -214,7 +283,7 @@ test("cambiar la tarifa no altera una liquidación confirmada", async () => {
 test("dos confirmaciones simultáneas no crean liquidaciones duplicadas", async () => {
   const db = new MemoryDatabase();
   db.employees.push({ id: "ana-1", name: "Ana López", employeeCode: "VIC-001", active: true, hourlyRate: 10 });
-  db.attendances.push(shift());
+  db.attendances.push(shift({ checkOutAt: lima(2026, 10, 13, 16), workedMinutes: 480 }));
   const { server, base } = await listen(createApp({ database: db, verifyToken, allowedOrigins: ["http://localhost:5174"] }));
   try {
     const request = () => fetch(`${base}/api/admin/settlements`, {
@@ -226,11 +295,18 @@ test("dos confirmaciones simultáneas no crean liquidaciones duplicadas", async 
     const firstBody = await first.json();
     const secondBody = await second.json();
     assert.equal(db.weeklyPayments.length, 1);
-    assert.equal(firstBody.settlement.amount, 10);
-    assert.equal(secondBody.settlement.amount, 10);
+    assert.equal(firstBody.settlement.amount, 70);
+    assert.equal(firstBody.settlement.totalMinutes, 420);
+    assert.equal(firstBody.settlement.breakMinutes, 60);
+    assert.equal(secondBody.settlement.amount, 70);
+    assert.equal(secondBody.settlement.totalMinutes, 420);
+    assert.equal(secondBody.settlement.breakMinutes, 60);
     assert.equal(firstBody.settlement.hourlyRate, secondBody.settlement.hourlyRate);
     assert.equal([firstBody.created, secondBody.created].filter(Boolean).length, 1);
     assert.deepEqual(new Set(db.weeklyPayments.map((payment) => payment.id)), new Set(["ana-1_2026-10-12"]));
+    assert.equal(db.weeklyPayments[0].totalMinutes, 420);
+    assert.equal(db.attendances[0].workedMinutes, 480);
+    assert.equal(db.attendances[0].checkInAt.toISOString(), lima(2026, 10, 13, 8).toISOString());
   } finally {
     server.close();
   }

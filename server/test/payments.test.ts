@@ -101,8 +101,8 @@ function readyDatabase() {
     employeeName: "Ana López",
     status: "closed",
     checkInAt: lima(2026, 10, 13, 8),
-    checkOutAt: lima(2026, 10, 13, 9),
-    workedMinutes: 60,
+    checkOutAt: lima(2026, 10, 13, 10),
+    workedMinutes: 120,
     createdAt: lima(2026, 10, 13, 8),
   });
   return db;

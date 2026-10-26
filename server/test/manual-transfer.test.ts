@@ -54,8 +54,8 @@ function readyDatabase() {
     employeeName: "Ana López",
     status: "closed",
     checkInAt,
-    checkOutAt: new Date(checkInAt.getTime() + 60 * 60_000),
-    workedMinutes: 60,
+    checkOutAt: new Date(checkInAt.getTime() + 2 * 60 * 60_000),
+    workedMinutes: 120,
     createdAt: checkInAt,
   });
   return db;
