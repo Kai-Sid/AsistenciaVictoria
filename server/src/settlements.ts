@@ -52,6 +52,10 @@ export type SettlementView = {
   yapePhone: string | null;
   shifts: SettlementShift[];
   excluded: SettlementExclusion[];
+  /** Marca una vista calculada con jornadas posteriores a un pago ya confirmado. */
+  isAfterSettlement?: boolean;
+  /** Instante exacto en que se confirmó el pago semanal anterior. */
+  settledAt?: string;
 };
 
 export type WeeklyPaymentDraft = {
@@ -370,6 +374,7 @@ export function settlementFromPayment(payment: {
   amount: number;
   yapePhone: string | null;
   shifts: SettlementShift[];
+  createdAt: string;
 }): SettlementView {
   const grossMinutes = payment.shifts.reduce((sum, shift) => sum + shift.minutes, 0);
   return {
@@ -387,6 +392,7 @@ export function settlementFromPayment(payment: {
     yapePhone: payment.yapePhone,
     shifts: payment.shifts,
     excluded: [],
+    settledAt: payment.createdAt,
   };
 }
 
@@ -409,11 +415,25 @@ export function previewWeek(input: {
 
   for (const employeeId of ids) {
     const stored = confirmed.get(employeeId);
+    const allAttendances = grouped.get(employeeId) ?? [];
+    let attendances = allAttendances;
     if (stored) {
-      rows.push(stored);
-      continue;
+      const settledAt = stored.settledAt ? Date.parse(stored.settledAt) : Number.NaN;
+      if (!Number.isFinite(settledAt)) {
+        rows.push(stored);
+        continue;
+      }
+      const paidAttendanceIds = new Set(stored.shifts.map((shift) => shift.attendanceId));
+      attendances = allAttendances.filter((attendance) =>
+        !paidAttendanceIds.has(attendance.id)
+        && validDate(attendance.checkInAt)
+        && attendance.checkInAt.getTime() >= settledAt,
+      );
+      if (attendances.length === 0) {
+        rows.push(stored);
+        continue;
+      }
     }
-    const attendances = grouped.get(employeeId) ?? [];
     const classified = classifyShifts(attendances, input.week.weekStart, input.week.weekEnd);
     if (classified.included.length === 0 && classified.excluded.length === 0) continue;
     const employee = employees.get(employeeId) ?? {
@@ -423,7 +443,8 @@ export function previewWeek(input: {
       hourlyRate: null,
       yapePhone: null,
     };
-    rows.push(viewFromCalculation(employee, attendances[0], classified, input.week));
+    const calculated = viewFromCalculation(employee, attendances[0], classified, input.week);
+    rows.push(stored ? { ...calculated, isAfterSettlement: true, settledAt: stored.settledAt } : calculated);
   }
 
   return rows.sort((a, b) => a.employeeName.localeCompare(b.employeeName, "es") || a.employeeCode.localeCompare(b.employeeCode, "es"));

@@ -17,6 +17,7 @@ type Settlement = {
   amount: number | null;
   currency: "PEN";
   status: "confirmed" | "pending" | "missing-rate";
+  isAfterSettlement: boolean;
   paymentStatus: PaymentStatus | null;
   yapePhone: string | null;
   yapeQrRegistered: boolean;
@@ -199,6 +200,7 @@ function readSettlement(value: unknown): Settlement | null {
     amount: typeof record.amount === "number" ? record.amount : null,
     currency: "PEN",
     status,
+    isAfterSettlement: record.isAfterSettlement === true,
     paymentStatus: readPaymentStatus(record.paymentStatus),
     yapePhone: typeof record.yapePhone === "string" ? record.yapePhone : null,
     yapeQrRegistered: record.yapeQrRegistered === true,
@@ -526,7 +528,7 @@ export default function SettlementsPanel() {
                     <td>
                       <span className={`status ${row.status}`}>
                         <span className="status-dot" aria-hidden="true" />
-                        {STATUS_LABEL[row.status]}
+                        {row.isAfterSettlement ? "Nuevo importe pendiente" : STATUS_LABEL[row.status]}
                       </span>
                     </td>
                     <td>
@@ -570,6 +572,7 @@ export default function SettlementsPanel() {
               {detail.paymentStatus && <div><span>Proveedor</span><strong>{PAYMENT_LABEL[detail.paymentStatus]}</strong></div>}
               <div><span>Moneda</span><strong>PEN</strong></div>
             </div>
+            {detail.isAfterSettlement && <p>Este importe corresponde únicamente a las jornadas iniciadas después de la liquidación anterior. Las horas y el importe ya pagados se mantienen sin cambios.</p>}
             {detail.status !== "confirmed" && <p>Se descuenta una hora de refrigerio por cada día con tiempo trabajado. Varias jornadas del mismo día descuentan una sola hora.</p>}
             {detail.status === "missing-rate" && <p>Configura la tarifa en Personal antes de confirmar. No se usa una tarifa supuesta.</p>}
             {detail.status === "confirmed" && <p>Esta liquidación conserva la tarifa y el importe del momento en que se confirmó.</p>}
@@ -623,7 +626,7 @@ export default function SettlementsPanel() {
             {dialogError && <p className="field-error" role="alert">{dialogError}</p>}
             <div className="modal-actions">
               <button ref={closeRef} className="btn btn-secondary" type="button" disabled={confirming || declaring} onClick={() => setDetail(null)}>Cerrar</button>
-              {detail.status === "pending" && detail.totalMinutes > 0 && (
+              {detail.status === "pending" && !detail.isAfterSettlement && detail.totalMinutes > 0 && (
                 <button className="btn btn-primary" type="button" disabled={confirming || declaring} onClick={() => void confirmSettlement()}>
                   {confirming && <span className="spinner spinner-light" aria-hidden="true" />}
                   {confirming ? "Confirmando…" : "Confirmar liquidación"}

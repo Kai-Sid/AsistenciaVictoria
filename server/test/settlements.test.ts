@@ -11,6 +11,7 @@ import {
   minutesByLimaDate,
   minutesStartingInWeek,
   previewWeek,
+  settlementFromPayment,
   SETTLEMENT_LOOKBACK_MS,
   weekBoundsFromKey,
   weekContaining,
@@ -278,6 +279,58 @@ test("cambiar la tarifa no altera una liquidación confirmada", async () => {
   } finally {
     server.close();
   }
+});
+
+
+test("después de un pago realizado cualquier día, solo muestra jornadas iniciadas después del pago", () => {
+  const paidAt = lima(2026, 10, 14, 12);
+  const paidShift = shift({
+    id: "pagada",
+    checkInAt: lima(2026, 10, 13, 8),
+    checkOutAt: lima(2026, 10, 13, 16),
+  });
+  const stored = settlementFromPayment({
+    employeeId: ana.id,
+    employeeCode: ana.employeeCode,
+    employeeName: ana.name,
+    weekStart: week.weekStartKey,
+    weekEnd: week.weekEndKey,
+    totalMinutes: 420,
+    hourlyRate: 10,
+    amount: 70,
+    yapePhone: ana.yapePhone,
+    shifts: [{
+      attendanceId: paidShift.id,
+      checkInAt: paidShift.checkInAt.toISOString(),
+      checkOutAt: paidShift.checkOutAt!.toISOString(),
+      minutes: 480,
+    }],
+    createdAt: paidAt.toISOString(),
+  });
+  const beforeCutoff = shift({
+    id: "entrada-anterior-al-pago",
+    checkInAt: lima(2026, 10, 14, 11),
+    checkOutAt: lima(2026, 10, 14, 12, 30),
+  });
+  const afterCutoff = shift({
+    id: "viernes-posterior",
+    checkInAt: lima(2026, 10, 16, 8),
+    checkOutAt: lima(2026, 10, 16, 16),
+  });
+  const [row] = previewWeek({
+    employees: [ana],
+    attendances: [paidShift, beforeCutoff, afterCutoff],
+    confirmed: [stored],
+    week,
+  });
+  assert.equal(row.status, "pending");
+  assert.equal(row.isAfterSettlement, true);
+  assert.equal(row.settledAt, paidAt.toISOString());
+  assert.deepEqual(row.shifts.map((item) => item.attendanceId), ["viernes-posterior"]);
+  assert.equal(row.totalMinutes, 420);
+  assert.equal(row.amount, 70);
+  assert.equal(stored.amount, 70);
+  assert.equal(stored.totalMinutes, 420);
 });
 
 test("dos confirmaciones simultáneas no crean liquidaciones duplicadas", async () => {
